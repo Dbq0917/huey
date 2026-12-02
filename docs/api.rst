@@ -133,6 +133,11 @@ Huey types
         corruption in the event of sudden power loss. By default will use the
         SQLite library's ``synchronous`` setting (typically ``1``, which
         provides a good balance between durability and performance).
+    :param float result_ttl: optional number of seconds after which stored
+        task results expire. Expired rows are excluded from reads and counts
+        and are deleted by the consumer scheduler. Databases created by older
+        versions gain an ``expires`` column when opened; existing rows have no
+        deadline and remain available indefinitely.
 
     SqliteHuey fully supports task priorities.
 
@@ -2447,6 +2452,9 @@ Huey comes with several built-in storage implementations:
         FIFO. By default, Sqlite may reuse rowids for deleted tasks, which can
         cause tasks to be run in a different order than the order in which they
         were enqueued.
+    :param float result_ttl: default TTL in seconds for rows written as task
+        results. Non-result keys and migrated legacy rows have no expiration
+        deadline.
     :param bool create_tables: create tables if they do not exist.
     :param kwargs: Additional keyword arguments passed to the ``sqlite3``
         connection constructor.

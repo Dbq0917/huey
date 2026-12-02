@@ -177,6 +177,11 @@ class Scheduler(BaseProcess):
             return
 
         try:
+            self.huey.cleanup_expired()
+        except Exception:
+            self._logger.exception('Error cleaning expired results.')
+
+        try:
             task_list = self.huey.read_schedule(now)
         except Exception:
             self._logger.exception('Error reading schedule.')

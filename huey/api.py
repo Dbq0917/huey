@@ -745,6 +745,9 @@ class Huey(object):
     def result_count(self):
         return self.storage.result_store_size()
 
+    def cleanup_expired(self):
+        return self.storage.cleanup_expired()
+
     def __bool__(self):
         return True
 

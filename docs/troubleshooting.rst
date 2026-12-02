@@ -162,7 +162,7 @@ Tasks running out of order
     :py:class:`PostgresHuey` orders by priority, then by a ``bigserial`` id,
     which is never reused, so tasks of equal priority are strict FIFO.
 
-Result store growing without bound (Redis)
+Result store growing without bound
     When using :py:class:`RedisHuey`, task results are stored in a Redis hash.
     Results are only removed when read (via ``result.get()`` or
     ``huey.result()``). If your tasks return values that nobody reads, the hash
@@ -175,6 +175,13 @@ Result store growing without bound (Redis)
     * Have your tasks return ``None`` if you do not need the result.
     * Initialize Huey with ``results=False`` if you **never** read results.
     * Periodically read and discard results from the application side.
+
+    With :py:class:`SqliteHuey` or :py:class:`CySqliteHuey`, pass
+    ``result_ttl`` when creating the Huey instance to record a deadline on new
+    task result rows. Expired rows are hidden from ``Result.get()`` and
+    ``result_count()``, and the consumer scheduler deletes them each iteration.
+    Rows created by older Huey versions are migrated with a NULL deadline and
+    are treated as permanent to avoid deleting business keys.
 
 Consumer seems slow / tasks have high latency
     * **Worker count:** The default is 1 worker. Increase it with ``-w``.

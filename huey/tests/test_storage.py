@@ -501,7 +501,7 @@ class TestRedisStorageOffline(BaseTestCase):
 
 
 class TestSqliteStorage(StorageTests, BaseTestCase):
-    supports_ttl = False
+    supports_ttl = True
 
     def tearDown(self):
         super(TestSqliteStorage, self).tearDown()
@@ -614,7 +614,7 @@ class TestSqliteStorage(StorageTests, BaseTestCase):
 
 @unittest.skipIf(cysqlite is None, 'requires cysqlite')
 class TestCySqliteStorage(StorageTests, BaseTestCase):
-    supports_ttl = False
+    supports_ttl = True
 
     def tearDown(self):
         super(TestCySqliteStorage, self).tearDown()

@@ -288,6 +288,16 @@ class BaseStorage(object):
         """
         raise NotImplementedError
 
+    def cleanup_expired(self):
+        """
+        Delete result rows whose retention deadline has passed.
+
+        Storages that do not support result TTLs may treat this as a no-op.
+
+        :return: Number of rows removed, when known.
+        """
+        return 0
+
     def flush_counters(self):
         """
         Clear all counters.
@@ -852,9 +862,13 @@ class SqliteStorage(BaseSqlStorage):
     begin_sql = 'begin exclusive'
     integrity_error = getattr(sqlite3, 'IntegrityError', None)
     operational_error = getattr(sqlite3, 'OperationalError', None)
+    cleanup_batch_size = 1000
     table_kv = ('create table if not exists kv ('
                 'queue text not null, key text not null, value blob not null, '
+                'expires real, '
                 'primary key(queue, key))')
+    index_kv_expires = ('create index if not exists kv_queue_expires '
+                        'on kv (queue, expires)')
     table_sched = ('create table if not exists schedule ('
                    'id integer not null primary key, queue text not null, '
                    'data blob not null, timestamp real not null)')
@@ -875,8 +889,9 @@ class SqliteStorage(BaseSqlStorage):
 
     def __init__(self, name='huey', filename='huey.db', cache_mb=8,
                  fsync=None, journal_mode='wal', timeout=5, strict_fifo=False,
-                 create_tables=True, **kwargs):
+                 result_ttl=None, create_tables=True, **kwargs):
         self.filename = filename
+        self.result_ttl = result_ttl
         self._cache_mb = cache_mb
         self._fsync = fsync
         self._journal_mode = journal_mode
@@ -899,6 +914,17 @@ class SqliteStorage(BaseSqlStorage):
         self.to_blob = memoryview
 
         super(SqliteStorage, self).__init__(name, create_tables=create_tables)
+
+    def initialize_schema(self):
+        super(SqliteStorage, self).initialize_schema()
+        self._migrate_kv_expires()
+
+    def _migrate_kv_expires(self):
+        with self.db(commit=True, close=True) as curs:
+            columns = [row[1] for row in curs.execute('pragma table_info(kv)')]
+            if 'expires' not in columns:
+                curs.execute('alter table kv add column expires real')
+            curs.execute(self.index_kv_expires)
 
     def _create_connection(self):
         conn = sqlite3.connect(self.filename, timeout=self._timeout,
@@ -1003,45 +1029,66 @@ class SqliteStorage(BaseSqlStorage):
         self.sql('delete from schedule where queue = ?', (self.name,), True)
 
     def put_data(self, key, value, is_result=False):
-        self.sql('insert or replace into kv (queue, key, value) '
-                 'values (?, ?, ?)',
-                 (self.name, key, self.to_blob(value)), True)
+        expires = None
+        if is_result and self.result_ttl is not None:
+            expires = time.time() + float(self.result_ttl)
+        self.sql('insert or replace into kv (queue, key, value, expires) '
+                 'values (?, ?, ?, ?)',
+                 (self.name, key, self.to_blob(value), expires), True)
 
     def peek_data(self, key):
-        res = self.sql('select value from kv where queue = ? and key = ?',
-                       (self.name, key), results=True)
+        res = self.sql('select value from kv where queue = ? and key = ? '
+                       'and (expires is null or expires > ?)',
+                       (self.name, key, time.time()), results=True)
         return res[0][0] if res else EmptyData
 
     def peek_many(self, keys):
         return dict(self.sql(
-            'select key, value from kv where queue = ? and key in (%s)' %
-            ','.join('?' * len(keys)), (self.name,) + tuple(keys),
+            'select key, value from kv where queue = ? and key in (%s) '
+            'and (expires is null or expires > ?)' %
+            ','.join('?' * len(keys)),
+            (self.name,) + tuple(keys) + (time.time(),),
             results=True))
 
     def pop_data(self, key):
+        now = time.time()
         with self.db(commit=True) as curs:
-            curs.execute('select value from kv where queue = ? and key = ?',
-                         (self.name, key))
+            curs.execute('select value from kv where queue = ? and key = ? '
+                         'and (expires is null or expires > ?)',
+                         (self.name, key, now))
             result = curs.fetchone()
             if result is not None:
                 curs.execute('delete from kv where queue=? and key=?',
                              (self.name, key))
                 if curs.rowcount == 1:
                     return result[0]
+            else:
+                curs.execute('delete from kv where queue = ? and key = ? '
+                             'and expires is not null and expires <= ?',
+                             (self.name, key, now))
             return EmptyData
 
     def has_data_for_key(self, key):
-        return bool(self.sql('select 1 from kv where queue=? and key=?',
-                             (self.name, key), results=True))
+        return bool(self.sql('select 1 from kv where queue=? and key=? '
+                             'and (expires is null or expires > ?)',
+                             (self.name, key, time.time()), results=True))
 
     def put_if_empty(self, key, value, ttl=None):
-        if ttl is not None:
-            raise NotImplementedError('ttl is not supported by this storage.')
+        now = time.time()
+        expires = now + ttl if ttl is not None else None
         try:
             with self.db(commit=True) as curs:
+                curs.execute('select expires from kv where queue = ? and key = ?',
+                             (self.name, key))
+                row = curs.fetchone()
+                if row is not None and (row[0] is None or row[0] > now):
+                    return False
+                if row is not None:
+                    curs.execute('delete from kv where queue = ? and key = ?',
+                                 (self.name, key))
                 curs.execute('insert or abort into kv '
-                             '(queue, key, value) values (?, ?, ?)',
-                             (self.name, key, self.to_blob(value)))
+                             '(queue, key, value, expires) values (?, ?, ?, ?)',
+                             (self.name, key, self.to_blob(value), expires))
         except self.integrity_error:
             return False
         else:
@@ -1062,13 +1109,27 @@ class SqliteStorage(BaseSqlStorage):
                  (self.name, key), commit=True)
 
     def result_store_size(self):
-        return self.sql('select count(*) from kv where queue=?', (self.name,),
-                        results=True)[0][0]
+        return self.sql('select count(*) from kv where queue=? '
+                        'and (expires is null or expires > ?)',
+                        (self.name, time.time()), results=True)[0][0]
 
     def result_items(self):
-        res = self.sql('select key, value from kv where queue=?', (self.name,),
-                       results=True)
+        res = self.sql('select key, value from kv where queue=? '
+                       'and (expires is null or expires > ?)',
+                       (self.name, time.time()), results=True)
         return dict((k, v) for k, v in res)
+
+    def cleanup_expired(self, batch_size=None):
+        limit = (self.cleanup_batch_size if batch_size is None
+                 else max(1, int(batch_size)))
+        now = time.time()
+        with self.db(commit=True) as curs:
+            curs.execute(
+                'delete from kv where rowid in ('
+                'select rowid from kv where queue = ? and expires is not null '
+                'and expires <= ? order by expires, rowid limit ?)',
+                (self.name, now, limit))
+            return curs.rowcount
 
     def flush_results(self):
         self.sql('delete from kv where queue=?', (self.name,), True)

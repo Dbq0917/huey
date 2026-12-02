@@ -1638,6 +1638,13 @@ Storage Options
     operational complexity of running a separate server process like Redis is
     undesirable.
 
+    Pass ``result_ttl`` (in seconds) to give task results a retention deadline.
+    The SQLite schema gains an ``expires`` column when an older database is
+    opened; existing rows and non-result keys such as revocation markers remain
+    non-expiring. Reads and result counts only return rows whose deadline is
+    null or in the future, and the scheduler removes expired rows once per
+    loop.
+
 :py:class:`CySqliteHuey`
     Same storage layout and characteristics as :py:class:`SqliteHuey`, but
     driven by `cysqlite <https://cysqlite.readthedocs.io/>`_ rather than the
